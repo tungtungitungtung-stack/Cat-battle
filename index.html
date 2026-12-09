@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cat Battle</title>
+<style>
+  :root { --bg:#14161c; --panel:#1e222b; --line:#343a48; --accent:#f5c518; --text:#eef0f4; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif; }
+  body { display:flex; flex-direction:column; }
+  #bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 14px;
+    background:var(--panel); border-bottom:1px solid var(--line); }
+  #bar .title { font-weight:700; margin-right:6px; }
+  #bar .spacer { flex:1; }
+  button { font:inherit; color:var(--text); background:#2a303c; border:1px solid var(--line);
+    border-radius:8px; padding:8px 14px; cursor:pointer; display:flex; align-items:center; gap:8px; }
+  button:hover { border-color:var(--accent); }
+  button:active { transform:translateY(1px); }
+  button.add { background:#3a3410; border-color:#6b5d14; }
+  #count { font-size:14px; color:#aab0bd; }
+  #stage { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; padding:10px; }
+  canvas { background:#222733; border:2px solid var(--line); border-radius:6px; max-width:100%; max-height:100%;
+    aspect-ratio:1/1; height:100%; width:auto; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span class="title">🐱 Cat Battle</span>
+  <div id="buttons"></div>
+  <span class="spacer"></span>
+  <span id="count"></span>
+  <button id="reset">↺ 초기화</button>
+</div>
+<div id="stage"><canvas id="c" width="1600" height="1600"></canvas></div>
+
+<script>
+// ───────────── 설정 ─────────────
+const ARENA = 1600;                     // 경기장 크기 (1600 x 1600)
+
+// 캐릭터 정의. 새 캐릭터는 여기에 항목만 추가하면 버튼이 자동으로 생깁니다.
+const CHARACTERS = [
+  {
+    id: 'bananacat',
+    name: '도는 바나나캣',
+    hp: 100,
+    damage: 7,              // 닿으면 7 대미지
+    attackCooldown: 1500,   // 다시 공격 가능까지 1.5초 (그 전에 닿으면 공격 무효)
+    knockback: 750,         // 밀치는 힘
+    speed: 190,
+    radius: 44,             // 충돌 반경
+    sprite: {
+      src: 'assets/bananacat-sheet.png',
+      frameW: 120, frameH: 213, cols: 9, frames: 45, frameMs: 70,
+      drawW: 84, drawH: 149,
+    },
+  },
+];
+
+// ───────────── 준비 ─────────────
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const buttonsEl = document.getElementById('buttons');
+const countEl = document.getElementById('count');
+
+const images = {};
+for (const def of CHARACTERS) {
+  const img = new Image();
+  img.src = def.sprite.src;
+  images[def.id] = img;
+}
+
+let fighters = [];
+let popups = [];
+let nextNo = 1;
+let hadBattle = false;     // 2명 이상이 있었던 적이 있는지 (승자 표시용)
+let winner = null;
+
+function addFighter(def) {
+  if (winner) { winner = null; }
+  const r = def.radius;
+  let x, y, tries = 0;
+  do {
+    x = r + 20 + Math.random() * (ARENA - 2 * (r + 20));
+    y = r + 20 + Math.random() * (ARENA - 2 * (r + 20));
+    tries++;
+  } while (tries < 50 && fighters.some(f => f.alive && Math.hypot(f.x - x, f.y - y) < r * 3));
+  const a = Math.random() * Math.PI * 2;
+  fighters.push({
+    def, no: nextNo++, x, y,
+    vx: Math.cos(a) * def.speed, vy: Math.sin(a) * def.speed,
+    kx: 0, ky: 0,                  // 밀침(넉백) 속도
+    hp: def.hp, alive: true, fade: 1,
+    lastAttack: -Infinity,         // 마지막으로 공격한 시각 (ms)
+    phase: Math.random() * 3000,
+    hue: (nextNo * 47) % 360,
+  });
+  if (fighters.filter(f => f.alive).length >= 2) hadBattle = true;
+  updateCount();
+}
+
+function reset() {
+  fighters = []; popups = []; nextNo = 1; hadBattle = false; winner = null;
+  updateCount();
+}
+
+function updateCount() {
+  countEl.textContent = '생존 ' + fighters.filter(f => f.alive).length + '명';
+}
+
+// 버튼 만들기
+for (const def of CHARACTERS) {
+  const b = document.createElement('button');
+  b.className = 'add';
+  const icon = document.createElement('span');   // 스프라이트 첫 프레임만 아이콘으로 사용
+  const sc = 36 / def.sprite.frameH;
+  icon.style.cssText = `display:inline-block;width:${def.sprite.frameW * sc}px;height:36px;` +
+    `background:url(${def.sprite.src}) 0 0/${def.sprite.frameW * def.sprite.cols * sc}px auto no-repeat;`;
+  b.append(icon, document.createTextNode('+ ' + def.name + ' 추가'));
+  b.onclick = () => addFighter(def);
+  buttonsEl.appendChild(b);
+}
+document.getElementById('reset').onclick = reset;
+
+// ───────────── 게임 로직 ─────────────
+function nearestEnemy(f) {
+  let best = null, bd = Infinity;
+  for (const o of fighters) {
+    if (o === f || !o.alive) continue;
+    const d = Math.hypot(o.x - f.x, o.y - f.y);
+    if (d < bd) { bd = d; best = o; }
+  }
+  return best;
+}
+
+function tryAttack(a, b, now) {
+  // 공격자 a의 쿨타임(1.5초)이 안 지났으면 공격 무효
+  if (now - a.lastAttack < a.def.attackCooldown) return;
+  a.lastAttack = now;
+  b.hp -= a.def.damage;
+  // 밀침: a → b 방향
+  let dx = b.x - a.x, dy = b.y - a.y;
+  const d = Math.hypot(dx, dy) || 1;
+  dx /= d; dy /= d;
+  b.kx += dx * a.def.knockback;
+  b.ky += dy * a.def.knockback;
+  popups.push({ x: b.x, y: b.y - b.def.radius - 20, text: '-' + a.def.damage, t: 0 });
+  if (b.hp <= 0) { b.hp = 0; b.alive = false; }
+}
+
+function update(dt, now) {
+  for (const f of fighters) {
+    if (!f.alive) { f.fade -= dt * 1.5; continue; }
+
+    // 가장 가까운 적을 향해 이동
+    const t = nearestEnemy(f);
+    if (t) {
+      let dx = t.x - f.x, dy = t.y - f.y;
+      const d = Math.hypot(dx, dy) || 1;
+      f.vx += ((dx / d) * f.def.speed - f.vx) * Math.min(1, dt * 2.5);
+      f.vy += ((dy / d) * f.def.speed - f.vy) * Math.min(1, dt * 2.5);
+    } else {
+      // 혼자일 때는 돌아다님
+      if (Math.random() < dt * 0.6) {
+        const a = Math.random() * Math.PI * 2;
+        f.vx = Math.cos(a) * f.def.speed; f.vy = Math.sin(a) * f.def.speed;
+      }
+    }
+
+    f.x += (f.vx + f.kx) * dt;
+    f.y += (f.vy + f.ky) * dt;
+    const decay = Math.exp(-5 * dt);
+    f.kx *= decay; f.ky *= decay;
+
+    // 벽 반사
+    const r = f.def.radius;
+    if (f.x < r)         { f.x = r;         f.vx = Math.abs(f.vx);  f.kx = Math.abs(f.kx); }
+    if (f.x > ARENA - r) { f.x = ARENA - r; f.vx = -Math.abs(f.vx); f.kx = -Math.abs(f.kx); }
+    if (f.y < r)         { f.y = r;         f.vy = Math.abs(f.vy);  f.ky = Math.abs(f.ky); }
+    if (f.y > ARENA - r) { f.y = ARENA - r; f.vy = -Math.abs(f.vy); f.ky = -Math.abs(f.ky); }
+  }
+
+  // 충돌 처리
+  const live = fighters.filter(f => f.alive);
+  for (let i = 0; i < live.length; i++) {
+    for (let j = i + 1; j < live.length; j++) {
+      const a = live[i], b = live[j];
+      if (!a.alive || !b.alive) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.hypot(dx, dy);
+      const minD = a.def.radius + b.def.radius;
+      if (d < minD) {
+        // 겹침 해소
+        const nx = dx / (d || 1), ny = dy / (d || 1);
+        const push = (minD - d) / 2;
+        a.x -= nx * push; a.y -= ny * push;
+        b.x += nx * push; b.y += ny * push;
+        // 서로 공격 시도 (각자 쿨타임 적용)
+        // (동시에 닿은 경우 둘 다 공격 판정을 받음)
+        tryAttack(a, b, now);
+        tryAttack(b, a, now);
+      }
+    }
+  }
+
+  fighters = fighters.filter(f => f.alive || f.fade > 0);
+  for (const p of popups) p.t += dt;
+  popups = popups.filter(p => p.t < 0.9);
+
+  const alive = fighters.filter(f => f.alive);
+  if (hadBattle && alive.length === 1 && !winner) winner = alive[0];
+  if (alive.length === 0) winner = null;
+  updateCount();
+}
+
+// ───────────── 그리기 ─────────────
+function drawArena() {
+  ctx.fillStyle = '#222733';
+  ctx.fillRect(0, 0, ARENA, ARENA);
+  ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let p = 100; p < ARENA; p += 100) {
+    ctx.moveTo(p, 0); ctx.lineTo(p, ARENA);
+    ctx.moveTo(0, p); ctx.lineTo(ARENA, p);
+  }
+  ctx.stroke();
+  // 중앙 원
+  ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+  ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(ARENA / 2, ARENA / 2, 260, 0, Math.PI * 2); ctx.stroke();
+  // 테두리
+  ctx.strokeStyle = '#f5c518';
+  ctx.lineWidth = 12;
+  ctx.strokeRect(6, 6, ARENA - 12, ARENA - 12);
+}
+
+function drawFighter(f, now) {
+  const s = f.def.sprite;
+  const img = images[f.def.id];
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, f.alive ? 1 : f.fade);
+
+  // 그림자
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath();
+  ctx.ellipse(f.x, f.y + f.def.radius * 0.8, f.def.radius * 0.9, f.def.radius * 0.3, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 스프라이트 (프레임 애니메이션)
+  if (img.complete && img.naturalWidth) {
+    const idx = Math.floor((now + f.phase) / s.frameMs) % s.frames;
+    const sx = (idx % s.cols) * s.frameW, sy = Math.floor(idx / s.cols) * s.frameH;
+    ctx.drawImage(img, sx, sy, s.frameW, s.frameH,
+      f.x - s.drawW / 2, f.y - s.drawH / 2, s.drawW, s.drawH);
+  } else {
+    ctx.fillStyle = '#e8c61a';
+    ctx.beginPath(); ctx.arc(f.x, f.y, f.def.radius, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // 체력바
+  const bw = 90, bh = 10, bx = f.x - bw / 2, by = f.y - s.drawH / 2 - 26;
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
+  const ratio = f.hp / f.def.hp;
+  ctx.fillStyle = ratio > 0.5 ? '#4cd964' : ratio > 0.25 ? '#ffcc00' : '#ff3b30';
+  ctx.fillRect(bx, by, bw * ratio, bh);
+
+  // 공격 쿨타임 바 (가득 차면 공격 가능)
+  const cd = Math.min(1, (now - f.lastAttack) / f.def.attackCooldown);
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(bx - 2, by + bh + 3, bw + 4, 6);
+  ctx.fillStyle = cd >= 1 ? '#5ac8fa' : '#8e8e93';
+  ctx.fillRect(bx, by + bh + 4, bw * cd, 4);
+
+  // 이름표
+  ctx.font = '700 20px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+  ctx.fillStyle = `hsl(${f.hue} 80% 72%)`;
+  const label = '#' + f.no + ' ' + f.def.name + '  ' + f.hp + '/' + f.def.hp;
+  ctx.strokeText(label, f.x, by - 8);
+  ctx.fillText(label, f.x, by - 8);
+  ctx.restore();
+}
+
+function drawPopups() {
+  ctx.textAlign = 'center';
+  ctx.font = '800 34px sans-serif';
+  for (const p of popups) {
+    const k = p.t / 0.9;
+    ctx.globalAlpha = 1 - k;
+    ctx.lineWidth = 6; ctx.strokeStyle = '#000';
+    ctx.strokeText(p.text, p.x, p.y - k * 50);
+    ctx.fillStyle = '#ff453a';
+    ctx.fillText(p.text, p.x, p.y - k * 50);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawOverlay() {
+  ctx.textAlign = 'center';
+  if (fighters.length === 0) {
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.font = '700 56px sans-serif';
+    ctx.fillText('위의 버튼으로 캐릭터를 추가하세요', ARENA / 2, ARENA / 2);
+  } else if (winner) {
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(0, ARENA / 2 - 120, ARENA, 220);
+    ctx.fillStyle = '#f5c518';
+    ctx.font = '800 80px sans-serif';
+    ctx.fillText('🏆 #' + winner.no + ' ' + winner.def.name + ' 승리!', ARENA / 2, ARENA / 2 + 10);
+    ctx.fillStyle = '#fff';
+    ctx.font = '600 34px sans-serif';
+    ctx.fillText('캐릭터를 더 추가하면 다시 시작됩니다', ARENA / 2, ARENA / 2 + 70);
+  } else if (fighters.filter(f => f.alive).length === 1) {
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.font = '700 44px sans-serif';
+    ctx.fillText('상대가 필요해요! 한 명 더 추가하세요', ARENA / 2, 140);
+  }
+}
+
+// ───────────── 루프 ─────────────
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt, now);
+  drawArena();
+  const sorted = [...fighters].sort((a, b) => a.y - b.y);
+  for (const f of sorted) drawFighter(f, now);
+  drawPopups();
+  drawOverlay();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+updateCount();
+</script>
+</body>
+</html>
