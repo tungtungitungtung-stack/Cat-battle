@@ -86,6 +86,14 @@ const CHARACTERS = [
       spin: 10,             // 회전 속도 (라디안/초)
       maxBounces: Infinity, // 벽에 튕길 수 있는 최대 횟수
     },
+    // 근접 공격: 몸 주변(보이지 않는 히트박스)에 닿은 적을 봉지로 휘두름
+    melee: {
+      rangeMul: 1.5,        // 히트박스 크기 = 자신 크기의 1.5배
+      damage: 2,
+      cooldown: 300,        // 0.3초마다 공격
+      duration: 300,        // 휘두르는 모션 시간 (ease-out-expo)
+      sweep: Math.PI * 0.9, // 휘두르는 각도
+    },
     // 능력: 감자칩 먹기
     eat: {
       interval: 10000,      // 10초마다 체력이 최대가 아닌지 확인
@@ -171,6 +179,7 @@ function addFighter(def) {
     vx: Math.cos(a) * def.speed, vy: Math.sin(a) * def.speed,
     kx: 0, ky: 0,                  // 밀침(넉백) 속도
     hp: def.hp, alive: true, fade: 1,
+    lastMelee: -Infinity, swing: null,
     lastAttack: def.projectile ? performance.now() : -Infinity,  // 마지막 공격(투척) 시각 (ms)
     nextEatCheck: performance.now() + (def.eat ? def.eat.interval : 0),
     eating: false, eatStart: 0, eatHealed: 0, healPopupAcc: 0,
@@ -271,6 +280,20 @@ function updateAbilities(f, dt, now) {
       if (f.hp < f.def.hp) {
         f.eating = true; f.eatStart = now; f.eatHealed = 0; f.healPopupAcc = 0;
       }
+    }
+  }
+  // 근접 공격: 히트박스 안의 적을 0.3초마다 공격, 봉지는 가장 가까운 적을 향해 휘두름
+  const m = f.def.melee;
+  if (m && !f.eating && now - f.lastMelee >= m.cooldown) {
+    const range = f.def.radius * m.rangeMul;
+    const inRange = fighters.filter(o => o !== f && o.alive && Math.hypot(o.x - f.x, o.y - f.y) < range + o.def.radius);
+    if (inRange.length) {
+      f.lastMelee = now;
+      let near = inRange[0], nd = Infinity;
+      for (const o of inRange) { const d = Math.hypot(o.x - f.x, o.y - f.y); if (d < nd) { nd = d; near = o; } }
+      f.swingSign = -(f.swingSign || -1);                // 휘두르는 방향을 번갈아 바꿈
+      f.swing = { t0: now, ang: Math.atan2(near.y - f.y, near.x - f.x), sign: f.swingSign };
+      for (const o of inRange) damageFighter(o, m.damage);
     }
   }
   const pj = f.def.projectile;
@@ -435,6 +458,33 @@ function drawFighter(f, now) {
   ctx.restore();
 }
 
+const easeOutExpo = t => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * t));
+
+// 근접 공격 모션: 봉지가 적 방향 주변을 호를 그리며 휘둘러짐 (easeOutExpo)
+function drawSwings(now) {
+  for (const f of fighters) {
+    const m = f.def.melee;
+    if (!m || !f.swing || !f.alive) continue;
+    const t = (now - f.swing.t0) / m.duration;
+    if (t >= 1) { f.swing = null; continue; }
+    const img = images[f.def.id + ':projectile'];
+    const size = f.def.projectile.size;
+    const e = easeOutExpo(t);
+    const a = f.swing.ang + f.swing.sign * m.sweep * (e - 0.5);   // 휘두르는 현재 각도
+    const dist = f.def.radius * (m.rangeMul * 0.75);
+    ctx.save();
+    ctx.globalAlpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
+    ctx.translate(f.x + Math.cos(a) * dist, f.y + Math.sin(a) * dist);
+    ctx.rotate(a + Math.PI / 2 + f.swing.sign * 0.6);
+    if (img && img.complete && img.naturalWidth) {
+      const sc = size / Math.max(img.naturalWidth, img.naturalHeight);
+      const w = img.naturalWidth * sc, h = img.naturalHeight * sc;
+      ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    } else { ctx.fillStyle = '#e53935'; ctx.fillRect(-size / 3, -size / 2, size * 2 / 3, size); }
+    ctx.restore();
+  }
+}
+
 function drawProjectiles() {
   for (const p of projectiles) {
     const img = p.img, size = p.pj.size;
@@ -497,6 +547,7 @@ function frame(now) {
   drawArena();
   const sorted = [...fighters].sort((a, b) => a.y - b.y);
   for (const f of sorted) drawFighter(f, now);
+  drawSwings(now);
   drawProjectiles();
   drawPopups();
   drawOverlay();
