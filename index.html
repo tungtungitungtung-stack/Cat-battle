@@ -53,6 +53,7 @@ const CHARACTERS = [
     damage: 15,              // 닿으면 7 대미지
     attackCooldown: 200,   // 다시 공격 가능까지 1.5초 (그 전에 닿으면 공격 무효)
     knockback: 2000,         // 밀치는 힘
+    bounce: 1600,           // 서로 부딪혔을 때 상대를 튕겨내는 힘 (바나나캣은 더 강함)
     speed: 1400 * K,
     radius: 62 * C,             // 충돌 반경
     sprite: {
@@ -68,6 +69,7 @@ const CHARACTERS = [
     damage: 0,              // 몸이 닿아도 대미지 없음 (공격은 감자칩 봉지 투척뿐)
     attackCooldown: 1800,   // 1.7초마다 감자칩 봉지를 던짐
     knockback: 0,
+    bounce: 700,
     speed: 780 * K,
     radius: 62 * C,         // 충돌 반경 (바나나캣과 동일)
     sprite: {               // GIF: 먹을 때만 재생, 평소에는 첫 프레임에 멈춰 있음
@@ -108,6 +110,7 @@ const CHARACTERS = [
     damage: 0,              // 몸이 닿아도 대미지 없음
     attackCooldown: 150,
     knockback: 0,
+    bounce: 700,
     speed: 780 * K,         // 이동 속도
     radius: 62 * C,         // 충돌 반경
     sprite: {               // GIF: 히트박스에 적이 있을 때만 재생, 아니면 첫 프레임에 멈춤
@@ -121,6 +124,8 @@ const CHARACTERS = [
       rangeMul: 2,
       damage: 5,
       cooldown: 150,        // 0.15초마다
+      slowMul: 0.55,        // 맞은 적의 이동 속도 배율 (약간 느려짐)
+      slowTime: 400,        // 범위를 벗어나도 이 시간(ms) 동안 유지
     },
   },
 ];
@@ -202,6 +207,7 @@ function addFighter(def) {
     kx: 0, ky: 0,                  // 밀침(넉백) 속도
     hp: def.hp, alive: true, fade: 1,
     lastMelee: -Infinity, swing: null,
+    slowUntil: 0, slowMul: 1,
     lastAura: -Infinity, auraActive: false, auraStart: 0,
     lastAttack: def.projectile ? performance.now() : -Infinity,  // 마지막 공격(투척) 시각 (ms)
     nextEatCheck: performance.now() + (def.eat ? def.eat.interval : 0),
@@ -312,6 +318,7 @@ function updateAbilities(f, dt, now) {
     const inRange = fighters.filter(o => o !== f && o.alive && Math.hypot(o.x - f.x, o.y - f.y) < range + o.def.radius);
     if (inRange.length) {
       if (!f.auraActive) { f.auraActive = true; f.auraStart = now; }
+      if (au.slowMul) for (const o of inRange) { o.slowMul = Math.min(o.slowUntil > now ? o.slowMul : 1, au.slowMul); o.slowUntil = now + au.slowTime; }
       if (now - f.lastAura >= au.cooldown) {
         f.lastAura = now;
         for (const o of inRange) damageFighter(o, au.damage);
@@ -385,8 +392,9 @@ function update(dt, now) {
 
     updateAbilities(f, dt, now);
 
-    f.x += (f.vx + f.kx) * dt;
-    f.y += (f.vy + f.ky) * dt;
+    const sm = f.slowUntil > now ? f.slowMul : 1;     // 감속 효과 (빨래하는 고양이)
+    f.x += (f.vx * sm + f.kx) * dt;
+    f.y += (f.vy * sm + f.ky) * dt;
     const decay = Math.exp(-5 * dt);
     f.kx *= decay; f.ky *= decay;
 
@@ -413,6 +421,15 @@ function update(dt, now) {
         const push = (minD - d) / 2;
         a.x -= nx * push; a.y -= ny * push;
         b.x += nx * push; b.y += ny * push;
+        // 서로 튕김: 접근 중일 때만 법선 방향 속도를 맞바꾸고, 각자의 bounce 힘만큼 상대를 밀어냄
+        const va = a.vx * nx + a.vy * ny, vb = b.vx * nx + b.vy * ny;
+        if (va - vb > 0) {
+          a.vx += (vb - va) * nx; a.vy += (vb - va) * ny;
+          b.vx += (va - vb) * nx; b.vy += (va - vb) * ny;
+          const ba = a.def.bounce || 0, bb = b.def.bounce || 0;
+          b.kx += nx * ba; b.ky += ny * ba;       // a가 b를 튕김
+          a.kx -= nx * bb; a.ky -= ny * bb;       // b가 a를 튕김
+        }
         // 서로 공격 시도 (각자 쿨타임 적용)
         // (동시에 닿은 경우 둘 다 공격 판정을 받음)
         tryAttack(a, b, now);
